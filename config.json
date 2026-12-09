@@ -1,0 +1,41 @@
+{
+  "project_name": "AeroAtlas",
+  "domain": "aeroatlas.cnrpg.top",
+  "token": "admin123456",
+  "listen_host": "0.0.0.0",
+  "listen_port": 4534,
+  "proxy_url": "http://127.0.0.1:7897",
+  "upstream": {
+    "repo": "tjaffee99/flights",
+    "branch": "main",
+    "raw_base": "https://raw.githubusercontent.com/tjaffee99/flights/main",
+    "atom_url": "https://github.com/tjaffee99/flights/commits/main.atom?path=data/flights.json",
+    "actions_url": "https://github.com/tjaffee99/flights/actions/workflows/rebuild.yml",
+    "data_files": [
+      "data/flights.json",
+      "data/others.json"
+    ],
+    "commit_title_prefix": "Weekly data rebuild"
+  },
+  "schedule": {
+    "pull_day": "Monday",
+    "pull_hour_utc": 7,
+    "pull_minute_utc": 0,
+    "upstream_rebuild_hour_utc": 6,
+    "upstream_rebuild_minute_utc": 17,
+    "poll_interval_minutes": 30,
+    "max_wait_hours": 24,
+    "catch_up_on_start": true
+  },
+  "network": {
+    "timeout_seconds": 90,
+    "retries": 3,
+    "user_agent": "AeroAtlas/1.0 (+https://aeroatlas.cnrpg.top)"
+  },
+  "paths": {
+    "data_dir": "data",
+    "state_dir": "state",
+    "log_dir": "logs"
+  },
+  "log_level": "INFO"
+}
