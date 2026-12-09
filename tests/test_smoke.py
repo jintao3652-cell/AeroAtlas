@@ -76,6 +76,13 @@ def main() -> int:
     status, payload = call("/api/admin/reload", method="POST")
     check("重载数据集", status == 200 and payload.get("code") == 200)
 
+    status, payload = call("/api/admin/logs?limit=50")
+    logs = payload.get("logs", [])
+    check("调用日志可查询", status == 200 and len(logs) >= 5, f"buffered={payload.get('buffered')}")
+    check("调用日志脱敏 token", all("token=" not in item.get("path", "") for item in logs), str(logs[0].get("path"))[:100] if logs else "empty")
+    check("调用日志含授权失败记录", any(item.get("auth") == "denied" and item.get("status") == 403 for item in logs))
+    check("调用日志含耗时字段", all("duration_ms" in item for item in logs))
+
     atom = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
     <id>tag:github.com,2008:Grit::Commit/abcdef0123456789abcdef0123456789abcdef01</id>
     <title>Weekly data rebuild</title><updated>2026-12-07T20:30:38Z</updated>

@@ -177,6 +177,7 @@ Base URL：
 | GET | `/api/countries` | 国家列表 / 搜索 |
 | GET | `/api/cities` | 多机场城市列表 / 搜索 |
 | GET | `/api/admin/status` | 更新状态与实时检测结果 |
+| GET | `/api/admin/logs?limit=100` | **最近调用日志**（token 已脱敏） |
 | POST | `/api/admin/pull` | 手动触发检查/拉取（异步） |
 | POST | `/api/admin/reload` | 从磁盘重载数据集 |
 
@@ -319,6 +320,53 @@ print(routes(country_from="CN", country_to="US", limit=20)["summary"]["total_rou
 print(routes(airline="Air China", limit=10)["summary"]["total_routes"])
 ```
 
+### 6.6 调用日志（会显示每一次请求）
+
+每次 API 调用（成功、鉴权失败、404、500 都会记录）会：
+
+1. 实时打印到控制台（形如 `INFO 2026-12-09T... GET 127.0.0.1 /api/routes?from=PEK&to=LAX -> 200 (12.34 ms)`）；
+2. 写入 `logs/access.log`（滚动，5 MB × 5，与 `logs/aeroatlas.log` 分开）；
+3. 保存在内存环形缓冲区（最近 1000 条），可通过接口查看：
+
+```bash
+curl "https://aeroatlas.cnrpg.top/api/admin/logs?limit=100&token=admin123456"
+```
+
+返回示例：
+
+```json
+{
+  "buffered": 6,
+  "returned": 6,
+  "logs": [
+    {
+      "time": "2026-12-09T13:30:12Z",
+      "method": "GET",
+      "path": "/api/routes?from=PEK&to=LAX",
+      "client": "203.0.113.10",
+      "status": 200,
+      "duration_ms": 12.34,
+      "auth": "ok",
+      "user_agent": "python-requests/2.32"
+    },
+    {
+      "time": "2026-12-09T13:30:10Z",
+      "method": "GET",
+      "path": "/api/meta",
+      "client": "203.0.113.10",
+      "status": 403,
+      "duration_ms": 0.42,
+      "auth": "denied",
+      "user_agent": "curl/8.0"
+    }
+  ]
+}
+```
+
+字段说明：`path` 中的 `token` 参数**已脱敏**，`X-Token` 请求头不会写入日志；`client` 优先取 `X-Forwarded-For`（经 EO / nginx 反代时的真实来源 IP）；`auth` 为 `ok` 或 `denied`；`duration_ms` 为处理耗时。
+
+> 注意：nginx 配置里关闭了 access_log 以避免 token 落到反代日志；调用日志由 AeroAtlas 自身记录并脱敏，所以仍然可查。
+
 ---
 
 ## 7. 部署到 Windows Server
@@ -360,7 +408,8 @@ https://aeroatlas.cnrpg.top/api/routes?from=PEK&to=LAX&token=admin123456
 | 本地数据与上游不一致 | `python main.py --pull-now --force` 强制重拉；会先校验再原子替换 |
 | 端口被占用 | `netstat -ano -p TCP` 找 PID，`taskkill /PID <pid> /F` |
 | 更新后 API 仍是旧数据 | `POST /api/admin/reload?token=admin123456`；正常拉取会自动重载 |
-| 日志 | `logs/aeroatlas.log`（滚动，5 MB × 5） |
+| 运行日志 | `logs/aeroatlas.log`（滚动，5 MB × 5） |
+| 调用日志 | 控制台实时显示；`logs/access.log`；接口 `/api/admin/logs?limit=100&token=admin123456` |
 | 状态 | `state/update_state.json`，含最近 30 次检查/拉取历史 |
 
 手动触发拉取是异步的：
@@ -403,4 +452,5 @@ Get-FileHash data\others.json  -Algorithm SHA256
 ## 11. 版本
 
 - `1.0.0`：初始版本；UTC 周一 07:00 调度、30 分钟轮询、Clash 代理拉取、完整性校验、航线/机场/航司/国家 API、token 鉴权、反代与 EO 部署文档。
+- `1.0.1`：新增调用日志（控制台 + `logs/access.log` + `/api/admin/logs`），日志中 token 脱敏；README 补充 SHA-256 校验章节。
 - 仓库对象格式：Git **SHA-256**（`git init --object-format=sha256`），与 `https://github.com/jintao3652-cell/AeroAtlas` 远端保持一致；克隆后请勿用 SHA-1 仓库直接推送。

@@ -82,6 +82,35 @@ def get_logger(name: str, cfg: dict) -> logging.Logger:
     return logger
 
 
+def get_access_logger(cfg: dict) -> logging.Logger:
+    """独立的调用日志：同时输出到控制台和 logs/access.log。"""
+    name = "aeroatlas.access"
+    if name in _LOG_CACHE:
+        return _LOG_CACHE[name]
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(fmt)
+    logger.addHandler(stream)
+
+    try:
+        log_dir = Path(cfg["paths"]["log_dir"])
+        log_dir.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            log_dir / "access.log", maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
+        )
+        file_handler.setFormatter(fmt)
+        logger.addHandler(file_handler)
+    except OSError as exc:
+        print(f"WARN: cannot create access log: {exc}", file=sys.stderr)
+
+    _LOG_CACHE[name] = logger
+    return logger
+
+
 def _opener(cfg: dict) -> urllib.request.OpenerDirector:
     proxy = str(cfg.get("proxy_url") or "").strip()
     key = proxy or "<direct>"

@@ -4,13 +4,15 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import traceback
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from .dataset import FlightDataset
-from .util import get_logger, sha256_hex
+from .util import fmt_utc, get_access_logger, get_logger, sha256_hex, utcnow
 
 AIRPORT_PATH = re.compile(r"^/api/airports?/([^/]+)$", re.I)
 AIRLINE_PATH = re.compile(r"^/api/airlines?/([^/]+)$", re.I)
@@ -20,10 +22,36 @@ class AppContext:
     def __init__(self, cfg: dict, dataset: FlightDataset | None = None, updater=None, scheduler=None):
         self.cfg = cfg
         self.log = get_logger("aeroatlas.api", cfg)
+        self.access_logger = get_access_logger(cfg)
         self.updater = updater
         self.scheduler = scheduler
         self.lock = threading.RLock()
         self.dataset = dataset
+        self.access_lock = threading.Lock()
+        self.access_log: deque[dict] = deque(maxlen=1000)
+
+    def record_call(self, entry: dict) -> None:
+        """记录一次 API 调用（token 已脱敏）。"""
+        with self.access_lock:
+            self.access_log.append(entry)
+        self.access_logger.info(
+            "%s %s %s -> %s (%s ms) ua=%s",
+            entry["method"],
+            entry["client"],
+            entry["path"],
+            entry["status"],
+            entry["duration_ms"],
+            entry.get("user_agent", "")[:120],
+        )
+
+    def recent_calls(self, limit: int = 100) -> dict:
+        with self.access_lock:
+            entries = list(self.access_log)
+        return {
+            "buffered": len(entries),
+            "returned": min(max(1, limit), len(entries)),
+            "logs": list(reversed(entries))[: max(1, limit)],
+        }
 
     def reload(self) -> FlightDataset:
         data_dir = Path(self.cfg["paths"]["data_dir"])
@@ -56,6 +84,7 @@ class APIHandler(BaseHTTPRequestHandler):
         self.ctx.log.debug("HTTP %s - %s", self.address_string(), fmt % args)
 
     def _send(self, status: int, payload: dict) -> None:
+        self._last_status = status
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -89,25 +118,51 @@ class APIHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         return path.rstrip("/") or "/"
 
-    def do_GET(self) -> None:  # noqa: N802
+    def _safe_path(self) -> str:
+        """日志中移除 token，避免把凭据写进文件/控制台。"""
+        parts = urlsplit(self.path)
+        query = parse_qs(parts.query, keep_blank_values=True)
+        query.pop("token", None)
+        safe_query = urlencode({key: values[0] for key, values in query.items()})
+        return parts.path + ("?" + safe_query if safe_query else "")
+
+    def _finish_call(self, started: float, authorized: bool) -> None:
+        forwarded = self.headers.get("X-Forwarded-For")
+        client = forwarded.split(",")[0].strip() if forwarded else self.client_address[0]
+        entry = {
+            "time": fmt_utc(utcnow()),
+            "method": self.command,
+            "path": self._safe_path(),
+            "client": client,
+            "status": getattr(self, "_last_status", 500),
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "auth": "ok" if authorized else "denied",
+            "user_agent": (self.headers.get("User-Agent") or "")[:200],
+        }
+        self.ctx.record_call(entry)
+
+    def _dispatch(self, started: float) -> None:
+        authorized = self._authorized()
+        self._last_status = 200
         try:
-            if not self._authorized():
+            if not authorized:
                 self._unauthorized()
                 return
-            self._route_get()
+            if self.command == "GET":
+                self._route_get()
+            else:
+                self._route_post()
         except Exception as exc:  # noqa: BLE001
-            self.ctx.log.error("GET %s 失败: %s\n%s", self.path, exc, traceback.format_exc())
+            self.ctx.log.error("%s %s 失败: %s\n%s", self.command, self.path, exc, traceback.format_exc())
             self._send(500, {"code": 500, "error": "服务器内部错误", "message": str(exc)})
+        finally:
+            self._finish_call(started, authorized)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch(time.perf_counter())
 
     def do_POST(self) -> None:  # noqa: N802
-        try:
-            if not self._authorized():
-                self._unauthorized()
-                return
-            self._route_post()
-        except Exception as exc:  # noqa: BLE001
-            self.ctx.log.error("POST %s 失败: %s\n%s", self.path, exc, traceback.format_exc())
-            self._send(500, {"code": 500, "error": "服务器内部错误", "message": str(exc)})
+        self._dispatch(time.perf_counter())
 
     def _route_get(self) -> None:
         path = self._path()
@@ -180,6 +235,8 @@ class APIHandler(BaseHTTPRequestHandler):
             if not dataset:
                 return self._send(503, {"error": "数据集尚未加载"})
             return self._send(200, dataset.list_cities(q=params.get("q"), limit=int(params.get("limit", 100))))
+        if path == "/api/admin/logs":
+            return self._send(200, self.ctx.recent_calls(int(params.get("limit", 100))))
         if path in ("/api/admin/status", "/api/admin/state"):
             return self._send(200, self._admin_status())
         return self._send(404, {"code": 404, "error": "接口不存在", "path": path})
@@ -214,6 +271,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 "GET /api/countries",
                 "GET /api/cities?q=London",
                 "GET /api/admin/status",
+                "GET /api/admin/logs?limit=100",
                 "POST /api/admin/pull",
                 "POST /api/admin/reload",
             ],
