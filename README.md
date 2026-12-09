@@ -1,6 +1,6 @@
 # AeroAtlas
 
-> Flight Atlas 数据镜像 + 航线查询 API。项目域名：**https://aeroatlas.cnrpg.top**（EO 反代 → 服务器 `4535` → 本机 `4534`）。
+> Flight Atlas 数据镜像 + 航线查询 API。项目域名：**https://aeroatlas.cnrpg.top**（全链路 HTTPS：EO 回源 `443` HTTPS → 服务器 `443 ssl` → 本机 `4534`）。
 
 AeroAtlas 把上游 [tjaffee99/flights#flight-atlas](https://github.com/tjaffee99/flights#flight-atlas) 每周发布的全球客运航线数据镜像到本机，并以 JSON API 输出，供机器人查询「两个机场之间」「两个国家之间」「某家航司」的航线。全部接口必须携带 `token=admin123456`，否则返回 **无权限**。
 
@@ -21,22 +21,25 @@ GitHub (tjaffee99/flights)
                             AeroAtlas 数据校验 + 原子替换
                                           │
                                           ▼
-                          AeroAtlas API  0.0.0.0:4534
+                          AeroAtlas API  0.0.0.0:4534（本机 HTTP）
                                           │
-                           Windows Server 反代 4535 → 127.0.0.1:4534
+                           Windows Server nginx 443 ssl（HTTPS）→ 127.0.0.1:4534
                                           │
-                           EO（EdgeOne）域名 aeroatlas.cnrpg.top 回源 服务器:4535
+                           EO（EdgeOne）域名 aeroatlas.cnrpg.top --HTTPS 443--> 源站 443
                                           │
                                           ▼
-                                 机器人 / 浏览器调用
+                                 机器人 / 浏览器（全程 HTTPS 访问域名）
 ```
 
 | 层 | 地址 | 说明 |
 |---|---|---|
-| API 本体 | `http://127.0.0.1:4534` | 程序监听，`config.json` 可改 |
-| Windows 反代 | `http://127.0.0.1:4535` | nginx / IIS ARR，把 4535 转到 4534 |
-| 公网域名 | `https://aeroatlas.cnrpg.top` | EO 反代，回源到服务器 `4535` |
+| API 本体 | `http://127.0.0.1:4534` | 仅本机 HTTP 监听，`config.json` 可改；不对公网开放 |
+| Windows 反代 | `https://127.0.0.1:443` | nginx `443 ssl` / IIS ARR HTTPS 站点，转到 `4534`；443 是 EO 回源入口 |
+| 内部兼容入口 | `http://127.0.0.1:4535` | 保留旧反代，仅内网 / 排障使用 |
+| 公网域名 | `https://aeroatlas.cnrpg.top` | EO 反代，**回源协议 HTTPS、端口 443** |
 | 出网代理 | `http://127.0.0.1:7897` | Clash 混合端口，仅用于访问 GitHub |
+
+> **协议约定**：对外访问一律 `https://`；域名 → EO → 源站 nginx 全程 HTTPS。只有程序本机 `127.0.0.1:4534` 与 Clash 代理是 HTTP，不对外暴露。
 
 ---
 
@@ -72,7 +75,7 @@ AeroAtlas 的行为：
 
 - Python 3.10+（仅标准库，**无需 pip 安装依赖**）
 - Clash 正在运行，混合端口 `7897` 可访问 GitHub
-- Windows Server 上已有 nginx 或 IIS ARR 用于 4535 反代（见 `deploy/`）
+- Windows Server 上已有 nginx 或 IIS ARR，可配置 `443 ssl` HTTPS 反代（见 `deploy/`）
 
 ```bash
 cd AeroAtlas
@@ -120,7 +123,8 @@ AeroAtlas/
 ├── logs/
 │   └── aeroatlas.log         # 运行后生成：滚动日志
 ├── deploy/
-│   ├── nginx-4535.conf       # Windows Server 4535 → 4534 反代
+│   ├── nginx-443.conf        # Windows Server 443 HTTPS → 4534 反代（EO 回源）
+│   ├── nginx-4535.conf       # 内部兼容入口 4535 → 4534
 │   ├── iis-arr.md            # IIS ARR 备选方案
 │   ├── edgeone.md            # EO 域名回源配置
 │   └── nssm-service.md       # 注册为 Windows 服务
@@ -157,8 +161,8 @@ X-Token: admin123456      # 请求头方式，可避免 token 出现在 URL 日�
 
 Base URL：
 
-- 公网：`https://aeroatlas.cnrpg.top`
-- 本机：`http://127.0.0.1:4534`
+- 公网（推荐，HTTPS）：`https://aeroatlas.cnrpg.top`
+- 服务器本机（仅调试，HTTP）：`http://127.0.0.1:4534`
 
 所有示例都要在 URL 末尾加 `token=admin123456`。
 
@@ -375,19 +379,20 @@ curl "https://aeroatlas.cnrpg.top/api/admin/logs?limit=100&token=admin123456"
 
 见 [`deploy/nssm-service.md`](deploy/nssm-service.md)。用 NSSM 把 `python main.py` 注册为服务，设置工作目录为项目根目录，失败自动重启。也可以用任务计划程序，但服务方式更适合长期运行。
 
-### 7.2 4535 → 4534 反代
+### 7.2 443（HTTPS）→ 4534 反代
 
-- nginx：直接用 [`deploy/nginx-4535.conf`](deploy/nginx-4535.conf)，`nginx -c` 指定该配置启动。
-- IIS：按 [`deploy/iis-arr.md`](deploy/iis-arr.md) 安装 ARR + URL Rewrite，站点监听 4535，规则转发到 `http://127.0.0.1:4534`，**勾选保留查询字符串**（token 在 query 里）。
+- nginx：直接用 [`deploy/nginx-443.conf`](deploy/nginx-443.conf)（`443 ssl`，需替换证书路径），`proxy_pass http://127.0.0.1:4534`；[`deploy/nginx-4535.conf`](deploy/nginx-4535.conf) 保留作内网兼容入口。
+- IIS：按 [`deploy/iis-arr.md`](deploy/iis-arr.md) 安装 ARR + URL Rewrite，站点绑定 **HTTPS 443** 并选域名证书，规则转发到 `http://127.0.0.1:4534`，**勾选保留查询字符串**（token 在 query 里）。
+- 防火墙放行 EO 回源段的 `443/tcp`。
 
 ### 7.3 EO 域名
 
 见 [`deploy/edgeone.md`](deploy/edgeone.md)。要点：
 
 - 域名：`aeroatlas.cnrpg.top`
-- 回源：服务器公网 IP，**端口 4535**，协议 HTTP
-- API 路径关闭缓存（或缓存 0 秒），开启 HTTPS
-- 若 EO 不支持非标准回源端口，则在服务器上让 nginx 同时监听 443，EO 回源 443，4535 仍保留为内部反代入口
+- 回源：服务器公网 IP，**端口 443，协议 HTTPS**（证书需覆盖该域名；无证书时可临时回源 4535/HTTP，但不属推荐链路）
+- API 路径关闭缓存（或缓存 0 秒），EO 侧开启 HTTPS 并强制 HTTPS 跳转
+- 4535 仅作内部兼容入口，不参与公网回源
 
 访问方式：
 
@@ -453,4 +458,5 @@ Get-FileHash data\others.json  -Algorithm SHA256
 
 - `1.0.0`：初始版本；UTC 周一 07:00 调度、30 分钟轮询、Clash 代理拉取、完整性校验、航线/机场/航司/国家 API、token 鉴权、反代与 EO 部署文档。
 - `1.0.1`：新增调用日志（控制台 + `logs/access.log` + `/api/admin/logs`），日志中 token 脱敏；README 补充 SHA-256 校验章节。
+- `1.0.2`：README 统一为全链路 HTTPS 协议说明（域名 → EO → 源站 443 → 本机 4534）。
 - 仓库对象格式：Git **SHA-256**（`git init --object-format=sha256`），与 `https://github.com/jintao3652-cell/AeroAtlas` 远端保持一致；克隆后请勿用 SHA-1 仓库直接推送。

@@ -1,4 +1,4 @@
-# IIS ARR 反代方案（4535 → 4534）
+# IIS ARR 反代方案（443 HTTPS → 4534）
 
 如果 Windows Server 上不用 nginx，可用 IIS + Application Request Routing (ARR)。
 
@@ -17,7 +17,7 @@
 
 - 站点名称：`AeroAtlas-Proxy`
 - 物理路径：任意空目录（例如 `C:\inetpub\aeroatlas`）
-- 绑定：`http`，端口 `4535`，主机名 `aeroatlas.cnrpg.top`（若本机测试可留空）
+- 绑定：`https`，端口 `443`，主机名 `aeroatlas.cnrpg.top`，并选中覆盖该域名的 SSL 证书（若本机测试可留空）
 
 ## 4. URL Rewrite 入站规则
 
@@ -50,8 +50,8 @@
 ## 6. 验证
 
 ```bash
-curl "http://127.0.0.1:4535/api/meta?token=admin123456"
-curl "http://127.0.0.1:4535/api/routes?from=PEK&to=LAX&token=admin123456"
+curl "https://aeroatlas.cnrpg.top/api/meta?token=admin123456"
+curl "https://aeroatlas.cnrpg.top/api/routes?from=PEK&to=LAX&token=admin123456"
 ```
 
 两条都应返回 200；去掉 token 应返回 403「无权限」。
